@@ -266,6 +266,12 @@ func TestProcess_NoEligibleEndpointRespondsWith503(t *testing.T) {
 			},
 		},
 	}
+	bodyBeforeTrailers := &extProcPb.ProcessingRequest{
+		Request: &extProcPb.ProcessingRequest_RequestBody{RequestBody: &extProcPb.HttpBody{Body: []byte(`{"prompt": "hello"}`)}},
+	}
+	trailers := &extProcPb.ProcessingRequest{
+		Request: &extProcPb.ProcessingRequest_RequestTrailers{RequestTrailers: &extProcPb.HttpTrailers{}},
+	}
 	pods := []*datastore.Endpoint{{Address: "10.0.0.1", Port: "8080"}}
 
 	tests := []struct {
@@ -289,6 +295,11 @@ func TestProcess_NoEligibleEndpointRespondsWith503(t *testing.T) {
 			requests: []*extProcPb.ProcessingRequest{headers(subsetMetadata("10.0.0.9"), false), body},
 		},
 		{
+			name:     "subset hint matches no endpoint, request body ends with trailers",
+			pods:     pods,
+			requests: []*extProcPb.ProcessingRequest{headers(subsetMetadata("10.0.0.9"), false), bodyBeforeTrailers, trailers},
+		},
+		{
 			name:     "empty subset hint",
 			pods:     pods,
 			requests: []*extProcPb.ProcessingRequest{headers(subsetMetadata(), true)},
@@ -307,4 +318,115 @@ func TestProcess_NoEligibleEndpointRespondsWith503(t *testing.T) {
 			assert.Equal(t, envoyTypePb.StatusCode_ServiceUnavailable, immediate.GetStatus().GetCode())
 		})
 	}
+}
+
+// TestProcess_RespondsToTrailers covers requests and responses that end with trailers. In
+// FULL_DUPLEX_STREAMED body mode Envoy requires the trailer mode SEND. When a message has
+// trailers, Envoy sends the last body chunk without EndOfStream and then a trailers message,
+// which tells the processor that the whole body has arrived. Envoy expects the responses in
+// headers, body, trailers order, so a trailers message that gets no response leaves the
+// request unrouted, or a response, such as a gRPC response with its status in the trailers,
+// unfinished.
+func TestProcess_RespondsToTrailers(t *testing.T) {
+	requestHeaders := func(endOfStream bool) *extProcPb.ProcessingRequest {
+		return &extProcPb.ProcessingRequest{
+			Request: &extProcPb.ProcessingRequest_RequestHeaders{
+				RequestHeaders: &extProcPb.HttpHeaders{Headers: &envoyCorev3.HeaderMap{}, EndOfStream: endOfStream},
+			},
+		}
+	}
+	requestBody := &extProcPb.ProcessingRequest{
+		Request: &extProcPb.ProcessingRequest_RequestBody{RequestBody: &extProcPb.HttpBody{Body: []byte(`{"prompt": "hello"}`)}},
+	}
+	requestTrailers := &extProcPb.ProcessingRequest{
+		Request: &extProcPb.ProcessingRequest_RequestTrailers{RequestTrailers: &extProcPb.HttpTrailers{}},
+	}
+	responseHeaders := &extProcPb.ProcessingRequest{
+		Request: &extProcPb.ProcessingRequest_ResponseHeaders{ResponseHeaders: &extProcPb.HttpHeaders{Headers: &envoyCorev3.HeaderMap{}}},
+	}
+	responseBody := &extProcPb.ProcessingRequest{
+		Request: &extProcPb.ProcessingRequest_ResponseBody{ResponseBody: &extProcPb.HttpBody{Body: []byte(`{"response": "world"}`)}},
+	}
+	responseTrailers := &extProcPb.ProcessingRequest{
+		Request: &extProcPb.ProcessingRequest_ResponseTrailers{ResponseTrailers: &extProcPb.HttpTrailers{
+			Trailers: &envoyCorev3.HeaderMap{Headers: []*envoyCorev3.HeaderValue{{Key: "grpc-status", Value: "0"}}},
+		}},
+	}
+
+	tests := []struct {
+		name     string
+		requests []*extProcPb.ProcessingRequest
+		// The responses Envoy expects, in the order it expects them.
+		want []string
+	}{
+		{
+			name:     "request body ends with trailers",
+			requests: []*extProcPb.ProcessingRequest{requestHeaders(false), requestBody, requestTrailers},
+			want:     []string{"RequestHeaders", "RequestBody", "RequestTrailers"},
+		},
+		{
+			// Envoy sent no body chunk, and it treats a body response it did not ask for as spurious.
+			name:     "request trailers without a body chunk",
+			requests: []*extProcPb.ProcessingRequest{requestHeaders(false), requestTrailers},
+			want:     []string{"RequestHeaders", "RequestTrailers"},
+		},
+		{
+			name:     "response ends with trailers",
+			requests: []*extProcPb.ProcessingRequest{requestHeaders(true), responseHeaders, responseBody, responseTrailers},
+			want:     []string{"RequestHeaders", "ResponseHeaders", "ResponseBody", "ResponseTrailers"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := NewStreamingServer(&mockDatastore{pods: []*datastore.Endpoint{{Address: "10.0.0.1", Port: "8080"}}})
+			stream := &mockProcessServer{ctx: t.Context(), recvMessages: tc.requests}
+
+			require.NoError(t, server.Process(stream))
+			require.Equal(t, tc.want, responseKinds(stream.sentMessages))
+
+			// The request is routed even when trailers, not a body chunk, end it.
+			headersResp := stream.sentMessages[0]
+			setHeaders := headersResp.GetRequestHeaders().GetResponse().GetHeaderMutation().GetSetHeaders()
+			require.NotEmpty(t, setHeaders)
+			assert.Equal(t, metadata.DestinationEndpointKey, setHeaders[0].GetHeader().GetKey())
+			assert.Equal(t, "10.0.0.1:8080", string(setHeaders[0].GetHeader().GetRawValue()))
+			endpointMetadata := headersResp.GetDynamicMetadata().GetFields()[metadata.DestinationEndpointNamespace].GetStructValue()
+			assert.Equal(t, "10.0.0.1:8080", endpointMetadata.GetFields()[metadata.DestinationEndpointKey].GetStringValue())
+
+			for _, resp := range stream.sentMessages {
+				if bodyResp := resp.GetRequestBody(); bodyResp != nil {
+					streamed := bodyResp.GetResponse().GetBodyMutation().GetStreamedResponse()
+					assert.Equal(t, requestBody.GetRequestBody().GetBody(), streamed.GetBody())
+					assert.False(t, streamed.GetEndOfStream(), "the trailers, not the body, end the request")
+				}
+			}
+		})
+	}
+}
+
+// responseKinds names the responses sent to Envoy, in the order they were sent.
+func responseKinds(responses []*extProcPb.ProcessingResponse) []string {
+	kinds := make([]string, 0, len(responses))
+	for _, resp := range responses {
+		switch resp.GetResponse().(type) {
+		case *extProcPb.ProcessingResponse_RequestHeaders:
+			kinds = append(kinds, "RequestHeaders")
+		case *extProcPb.ProcessingResponse_RequestBody:
+			kinds = append(kinds, "RequestBody")
+		case *extProcPb.ProcessingResponse_RequestTrailers:
+			kinds = append(kinds, "RequestTrailers")
+		case *extProcPb.ProcessingResponse_ResponseHeaders:
+			kinds = append(kinds, "ResponseHeaders")
+		case *extProcPb.ProcessingResponse_ResponseBody:
+			kinds = append(kinds, "ResponseBody")
+		case *extProcPb.ProcessingResponse_ResponseTrailers:
+			kinds = append(kinds, "ResponseTrailers")
+		case *extProcPb.ProcessingResponse_ImmediateResponse:
+			kinds = append(kinds, "ImmediateResponse")
+		default:
+			kinds = append(kinds, "unknown")
+		}
+	}
+	return kinds
 }

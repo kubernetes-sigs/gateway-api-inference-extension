@@ -223,25 +223,30 @@ func (s *StreamingServer) Process(srv extProcPb.ExternalProcessor_ProcessServer)
 				}
 			}
 
-		case *extProcPb.ProcessingRequest_RequestBody:
-			logger.V(1).Info("Received request body", "endOfStream", v.RequestBody.EndOfStream)
-			if len(body)+len(v.RequestBody.Body) > maxRequestBodySize {
+		case *extProcPb.ProcessingRequest_RequestBody, *extProcPb.ProcessingRequest_RequestTrailers:
+			// When the request has trailers, Envoy sends the last body chunk without
+			// EndOfStream and then the trailers, so the trailers end the body.
+			chunk := req.GetRequestBody().GetBody()
+			endOfStream := req.GetRequestBody().GetEndOfStream()
+			trailers := req.GetRequestTrailers() != nil
+			logger.V(1).Info("Received request body", "endOfStream", endOfStream, "trailers", trailers)
+			if len(body)+len(chunk) > maxRequestBodySize {
 				logger.Error(nil, "Request body size limit exceeded", "limit", maxRequestBodySize, "currentSize", len(body))
 				return status.Errorf(codes.ResourceExhausted, "request body size limit of %d bytes exceeded", maxRequestBodySize)
 			}
-			body = append(body, v.RequestBody.Body...)
-			pendingBody = append(pendingBody, v.RequestBody.Body...)
+			body = append(body, chunk...)
+			pendingBody = append(pendingBody, chunk...)
 
 			// Envoy treats a request body response that arrives before the response to the
 			// request headers as out of order, marks it spurious and tears the stream down.
 			// The endpoint can only be picked once the whole body has arrived, so while the
 			// headers response is still deferred the body chunks are held back and flushed
 			// after it has been sent.
-			if headersDeferred && !v.RequestBody.EndOfStream {
+			if headersDeferred && !endOfStream && !trailers {
 				continue
 			}
 
-			if v.RequestBody.EndOfStream {
+			if endOfStream || trailers {
 				err = s.pickEndpoint(ctx, reqCtx, body)
 				if status.Code(err) == codes.Unavailable {
 					return sendUnavailable(ctx, srv, err)
@@ -294,7 +299,13 @@ func (s *StreamingServer) Process(srv extProcPb.ExternalProcessor_ProcessServer)
 				}
 			}
 
-			for _, commonResp := range envoy.BuildChunkedBodyResponses(pendingBody, v.RequestBody.EndOfStream) {
+			// Trailers that follow the headers directly come with no body to respond to, and
+			// Envoy treats a body response it did not ask for as spurious.
+			var bodyResponses []*extProcPb.CommonResponse
+			if !trailers || len(pendingBody) > 0 {
+				bodyResponses = envoy.BuildChunkedBodyResponses(pendingBody, endOfStream)
+			}
+			for _, commonResp := range bodyResponses {
 				resp := &extProcPb.ProcessingResponse{
 					Response: &extProcPb.ProcessingResponse_RequestBody{
 						RequestBody: &extProcPb.BodyResponse{
@@ -308,6 +319,17 @@ func (s *StreamingServer) Process(srv extProcPb.ExternalProcessor_ProcessServer)
 				}
 			}
 			pendingBody = nil
+
+			if trailers {
+				resp := &extProcPb.ProcessingResponse{
+					Response: &extProcPb.ProcessingResponse_RequestTrailers{
+						RequestTrailers: &extProcPb.TrailersResponse{},
+					},
+				}
+				if err := srv.Send(resp); err != nil {
+					return status.Errorf(codes.Unknown, "failed to send request trailers response back to Envoy: %v", err)
+				}
+			}
 
 		case *extProcPb.ProcessingRequest_ResponseHeaders:
 			logger.Info("Received response headers")
@@ -332,8 +354,20 @@ func (s *StreamingServer) Process(srv extProcPb.ExternalProcessor_ProcessServer)
 				}
 			}
 
+		case *extProcPb.ProcessingRequest_ResponseTrailers:
+			// gRPC sends the status of a response in its trailers.
+			logger.V(1).Info("Received response trailers")
+			resp := &extProcPb.ProcessingResponse{
+				Response: &extProcPb.ProcessingResponse_ResponseTrailers{
+					ResponseTrailers: &extProcPb.TrailersResponse{},
+				},
+			}
+			if err := srv.Send(resp); err != nil {
+				return status.Errorf(codes.Unknown, "failed to send response trailers back to Envoy: %v", err)
+			}
+
 		default:
-			// Ignore other request types (Trailers)
+			// Ignore unknown request types.
 			logger.V(1).Info("Ignoring request type", "type", v)
 		}
 	}
