@@ -195,9 +195,11 @@ func TestPodReconciler(t *testing.T) {
 
 			// Configure the initial state of the datastore.
 			store := datastore.NewDatastore(t.Context())
-			_ = store.PoolSet(t.Context(), fakeClient, pool.InferencePoolToEndpointPool(test.pool))
+			endpointPool := pool.InferencePoolToEndpointPool(test.pool)
+			_ = store.PoolSet(t.Context(), fakeClient, endpointPool)
 			for _, pod := range test.existingPods {
-				store.PodUpdateOrAddIfNotExist(t.Context(), pod)
+				// Pods already in the store match the pool selector.
+				store.PodUpdateOrAddIfNotExist(t.Context(), testutil.FromBase(pod).Labels(endpointPool.Selector).ObjRef())
 			}
 
 			podReconciler := &PodReconciler{Reader: fakeClient, Datastore: store}
@@ -219,5 +221,65 @@ func TestPodReconciler(t *testing.T) {
 				t.Errorf("got (%v) != want (%v);", gotPods, test.wantPods)
 			}
 		})
+	}
+}
+
+// poolUpdateAfterLabelCheck runs onCheck once, right after the reconciler checks a pod's labels
+// against the pool selector. That is where a concurrent InferencePool update can land.
+type poolUpdateAfterLabelCheck struct {
+	datastore.Datastore
+	onCheck func()
+}
+
+func (d *poolUpdateAfterLabelCheck) PoolLabelsMatch(podLabels map[string]string) bool {
+	matched := d.Datastore.PoolLabelsMatch(podLabels)
+	if onCheck := d.onCheck; onCheck != nil {
+		d.onCheck = nil
+		onCheck()
+	}
+	return matched
+}
+
+// TestPodReconciler_PoolSelectorChangesDuringReconcile reconciles pod-a while the pool selector
+// moves from app=a to app=b between the label check and the datastore update. pod-a no longer
+// matches, and the event filter drops its later events, including its delete event, so the
+// reconcile must not leave an endpoint for it.
+func TestPodReconciler_PoolSelectorChangesDuringReconcile(t *testing.T) {
+	ctx := t.Context()
+	podA := testutil.MakePod("pod-a").Namespace("default").Labels(map[string]string{"app": "a"}).
+		IP("10.0.0.1").ReadyCondition().ObjRef()
+	podB := testutil.MakePod("pod-b").Namespace("default").Labels(map[string]string{"app": "b"}).
+		IP("10.0.0.2").ReadyCondition().ObjRef()
+	scheme := runtime.NewScheme()
+	_ = clientgoscheme.AddToScheme(scheme)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(podA, podB).Build()
+	poolFor := func(app string) *datastore.EndpointPool {
+		return &datastore.EndpointPool{Namespace: "default", Selector: map[string]string{"app": app}, TargetPorts: []int{8000}}
+	}
+
+	store := datastore.NewDatastore(ctx)
+	if err := store.PoolSet(ctx, fakeClient, poolFor("a")); err != nil {
+		t.Fatal(err)
+	}
+	podReconciler := &PodReconciler{Reader: fakeClient, Datastore: &poolUpdateAfterLabelCheck{
+		Datastore: store,
+		onCheck: func() {
+			if err := store.PoolSet(ctx, fakeClient, poolFor("b")); err != nil {
+				t.Error(err)
+			}
+		},
+	}}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "pod-a", Namespace: "default"}}
+	if _, err := podReconciler.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+
+	endpoints := store.PodList(datastore.AllPodsPredicate)
+	got := make([]string, 0, len(endpoints))
+	for _, ep := range endpoints {
+		got = append(got, ep.PodName)
+	}
+	if diff := cmp.Diff([]string{"pod-b"}, got, cmpopts.SortSlices(func(a, b string) bool { return a < b })); diff != "" {
+		t.Errorf("endpoints after the reconcile (-want +got):\n%s", diff)
 	}
 }

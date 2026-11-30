@@ -1017,6 +1017,41 @@ func TestPodUpdateOrAddIfNotExist_ConcurrentPoolSet(t *testing.T) {
 	})
 }
 
+// TestPodUpdateOrAddIfNotExist_PoolSelectorChanged covers a pod update that was checked against
+// the old pool selector and reaches the datastore after PoolSet moved the selector and resynced.
+// The pod no longer matches, so the pod reconciler drops its later events and nothing would
+// remove it again. It must not be stored.
+func TestPodUpdateOrAddIfNotExist_PoolSelectorChanged(t *testing.T) {
+	ctx := t.Context()
+	podA := testutil.MakePod("pod-a").Namespace("default").Labels(map[string]string{"app": "a"}).
+		IP("10.0.0.1").ReadyCondition().ObjRef()
+	podB := testutil.MakePod("pod-b").Namespace("default").Labels(map[string]string{"app": "b"}).
+		IP("10.0.0.2").ReadyCondition().ObjRef()
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(podA, podB).Build()
+	ds := NewDatastore(ctx)
+	for _, app := range []string{"a", "b"} {
+		pool := &EndpointPool{Namespace: "default", Selector: map[string]string{"app": app}, TargetPorts: []int{8000}}
+		if err := ds.PoolSet(ctx, reader, pool); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ds.PodUpdateOrAddIfNotExist(ctx, podA)
+
+	endpoints := ds.PodList(AllPodsPredicate)
+	got := make([]string, 0, len(endpoints))
+	for _, ep := range endpoints {
+		got = append(got, ep.PodName)
+	}
+	if diff := cmp.Diff([]string{"pod-b"}, got, cmpopts.SortSlices(func(a, b string) bool { return a < b })); diff != "" {
+		t.Errorf("endpoints after the late pod update (-want +got):\n%s", diff)
+	}
+}
+
 func TestExtractActivePorts(t *testing.T) {
 	tests := []struct {
 		name          string
