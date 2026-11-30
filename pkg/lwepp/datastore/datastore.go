@@ -193,11 +193,18 @@ func (ds *datastore) PodList(predicate func(*Endpoint) bool) []*Endpoint {
 }
 
 func (ds *datastore) PodUpdateOrAddIfNotExist(ctx context.Context, pod *corev1.Pod) bool {
+	// Hold the read lock until the endpoints are stored, so PoolSet cannot change the pool and
+	// resync in between. Otherwise this call can put back endpoints that the resync removed.
 	ds.mu.RLock()
-	pool := ds.pool
-	ds.mu.RUnlock()
+	defer ds.mu.RUnlock()
 
-	return ds.podUpdateOrAddIfNotExist(ctx, pod, pool)
+	// The caller checked the pod against the selector earlier, and the selector may have changed since.
+	if ds.pool != nil && !labels.SelectorFromSet(ds.pool.Selector).Matches(labels.Set(pod.GetLabels())) {
+		log.FromContext(ctx).V(logutil.VERBOSE).Info("Pod does not match the pool selector, not added",
+			"pod", pod.Name, "namespace", pod.Namespace)
+		return true
+	}
+	return ds.podUpdateOrAddIfNotExist(ctx, pod, ds.pool)
 }
 
 func (ds *datastore) podUpdateOrAddIfNotExist(ctx context.Context, pod *corev1.Pod, pool *EndpointPool) bool {
