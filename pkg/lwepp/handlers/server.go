@@ -18,6 +18,7 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"sync/atomic"
@@ -103,17 +104,12 @@ func (p *RoundRobinPicker) Pick(ctx context.Context, req *PickRequest, endpoints
 
 const maxRequestBodySize = 10 * 1024 * 1024 // 10MB
 
-// sendUnavailable answers the request with an ImmediateResponse carrying HTTP 503, as the
-// endpoint picker protocol requires when there is no ready endpoint or none of the endpoints
-// in the subset hint is eligible. Failing the stream instead lets a data plane configured to
-// fail open route the request to an endpoint outside the subset.
-func sendUnavailable(ctx context.Context, srv extProcPb.ExternalProcessor_ProcessServer, err error) error {
-	log.FromContext(ctx).Info("No endpoint available, responding with 503", "reason", status.Convert(err).Message())
+func sendImmediateResponse(srv extProcPb.ExternalProcessor_ProcessServer, code envoyTypePb.StatusCode, body string) error {
 	resp := &extProcPb.ProcessingResponse{
 		Response: &extProcPb.ProcessingResponse_ImmediateResponse{
 			ImmediateResponse: &extProcPb.ImmediateResponse{
-				Status: &envoyTypePb.HttpStatus{Code: envoyTypePb.StatusCode_ServiceUnavailable},
-				Body:   []byte(status.Convert(err).Message()),
+				Status: &envoyTypePb.HttpStatus{Code: code},
+				Body:   []byte(body),
 			},
 		},
 	}
@@ -121,6 +117,16 @@ func sendUnavailable(ctx context.Context, srv extProcPb.ExternalProcessor_Proces
 		return status.Errorf(codes.Unknown, "failed to send immediate response back to Envoy: %v", sendErr)
 	}
 	return nil
+}
+
+// sendUnavailable answers the request with an ImmediateResponse carrying HTTP 503, as the
+// endpoint picker protocol requires when there is no ready endpoint or none of the endpoints
+// in the subset hint is eligible. Failing the stream instead lets a data plane configured to
+// fail open route the request to an endpoint outside the subset.
+func sendUnavailable(ctx context.Context, srv extProcPb.ExternalProcessor_ProcessServer, err error) error {
+	msg := status.Convert(err).Message()
+	log.FromContext(ctx).Info("No endpoint available, responding with 503", "reason", msg)
+	return sendImmediateResponse(srv, envoyTypePb.StatusCode_ServiceUnavailable, msg)
 }
 
 func (s *StreamingServer) Process(srv extProcPb.ExternalProcessor_ProcessServer) error {
@@ -227,7 +233,11 @@ func (s *StreamingServer) Process(srv extProcPb.ExternalProcessor_ProcessServer)
 			logger.V(1).Info("Received request body", "endOfStream", v.RequestBody.EndOfStream)
 			if len(body)+len(v.RequestBody.Body) > maxRequestBodySize {
 				logger.Error(nil, "Request body size limit exceeded", "limit", maxRequestBodySize, "currentSize", len(body))
-				return status.Errorf(codes.ResourceExhausted, "request body size limit of %d bytes exceeded", maxRequestBodySize)
+				return sendImmediateResponse(
+					srv,
+					envoyTypePb.StatusCode_PayloadTooLarge,
+					fmt.Sprintf("request body size limit of %d bytes exceeded", maxRequestBodySize),
+				)
 			}
 			body = append(body, v.RequestBody.Body...)
 			pendingBody = append(pendingBody, v.RequestBody.Body...)
