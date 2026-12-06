@@ -308,3 +308,34 @@ func TestProcess_NoEligibleEndpointRespondsWith503(t *testing.T) {
 		})
 	}
 }
+
+func TestProcess_OversizeRequestBodyRespondsWith413(t *testing.T) {
+	ds := &mockDatastore{pods: []*datastore.Endpoint{{Address: "10.0.0.1", Port: "8080"}}}
+	stream := &mockProcessServer{
+		ctx: t.Context(),
+		recvMessages: []*extProcPb.ProcessingRequest{
+			{
+				Request: &extProcPb.ProcessingRequest_RequestHeaders{
+					RequestHeaders: &extProcPb.HttpHeaders{
+						Headers:     &envoyCorev3.HeaderMap{},
+						EndOfStream: false,
+					},
+				},
+			},
+			{
+				Request: &extProcPb.ProcessingRequest_RequestBody{
+					RequestBody: &extProcPb.HttpBody{
+						Body:        make([]byte, maxRequestBodySize+1),
+						EndOfStream: true,
+					},
+				},
+			},
+		},
+	}
+
+	require.NoError(t, NewStreamingServer(ds).Process(stream))
+	require.Len(t, stream.sentMessages, 1)
+	immediate := stream.sentMessages[0].GetImmediateResponse()
+	require.NotNil(t, immediate, "the only response must be an ImmediateResponse")
+	assert.Equal(t, envoyTypePb.StatusCode_PayloadTooLarge, immediate.GetStatus().GetCode())
+}
