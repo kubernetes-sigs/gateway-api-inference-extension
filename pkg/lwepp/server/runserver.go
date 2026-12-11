@@ -129,6 +129,11 @@ func (r *ExtProcServerRunner) AsRunnable(logger logr.Logger) manager.Runnable {
 	}))
 }
 
+const (
+	healthServiceName  = "inference-extension"
+	healthPollInterval = 100 * time.Millisecond
+)
+
 // HealthServerRunnable returns a Runnable that starts a dedicated gRPC health server
 // on GrpcHealthPort for liveness and readiness probes.
 func (r *ExtProcServerRunner) HealthServerRunnable(logger logr.Logger) manager.Runnable {
@@ -136,19 +141,29 @@ func (r *ExtProcServerRunner) HealthServerRunnable(logger logr.Logger) manager.R
 		srv := grpc.NewServer()
 		healthcheck := health.NewServer()
 		healthgrpc.RegisterHealthServer(srv, healthcheck)
-		healthcheck.SetServingStatus("inference-extension", healthgrpc.HealthCheckResponse_NOT_SERVING)
 		logger.Info("Starting gRPC health server", "port", r.GrpcHealthPort)
 
-		// Flip to SERVING once the pool has been synced into the datastore.
+		pollCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		synced := r.Datastore != nil && r.Datastore.PoolHasSynced()
+		setHealthStatus(healthcheck, synced)
+
+		// Continuously mirror datastore sync state so readiness flips back to
+		// NOT_SERVING if the InferencePool is deleted and SERVING again if recreated.
 		go func() {
+			ticker := time.NewTicker(healthPollInterval)
+			defer ticker.Stop()
 			for {
 				select {
-				case <-ctx.Done():
+				case <-pollCtx.Done():
+					healthcheck.Shutdown()
 					return
-				case <-time.After(100 * time.Millisecond):
-					if r.Datastore.PoolHasSynced() {
-						healthcheck.SetServingStatus("inference-extension", healthgrpc.HealthCheckResponse_SERVING)
-						return
+				case <-ticker.C:
+					nowSynced := r.Datastore != nil && r.Datastore.PoolHasSynced()
+					if nowSynced != synced {
+						synced = nowSynced
+						setHealthStatus(healthcheck, synced)
 					}
 				}
 			}
@@ -156,4 +171,12 @@ func (r *ExtProcServerRunner) HealthServerRunnable(logger logr.Logger) manager.R
 
 		return runnable.GRPCServer("health", srv, r.GrpcHealthPort).Start(ctx)
 	}))
+}
+
+func setHealthStatus(healthcheck *health.Server, synced bool) {
+	if synced {
+		healthcheck.SetServingStatus(healthServiceName, healthgrpc.HealthCheckResponse_SERVING)
+	} else {
+		healthcheck.SetServingStatus(healthServiceName, healthgrpc.HealthCheckResponse_NOT_SERVING)
+	}
 }
