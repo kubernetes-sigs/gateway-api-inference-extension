@@ -116,3 +116,33 @@ func TestHandleResponseHeaders_ForwardsOriginalHeaders(t *testing.T) {
 	assert.Equal(t, "x-custom-header", setHeaders[2].GetHeader().GetKey())
 	assert.Equal(t, "custom-value", string(setHeaders[2].GetHeader().GetRawValue()))
 }
+
+func TestHandleResponseHeaders_DoesNotRewriteRepeatedOrDataPlaneHeaders(t *testing.T) {
+	server := &StreamingServer{}
+
+	originalHeaders := &extProcPb.ProcessingRequest_ResponseHeaders{
+		ResponseHeaders: &extProcPb.HttpHeaders{
+			Headers: &envoyCorev3.HeaderMap{
+				Headers: []*envoyCorev3.HeaderValue{
+					{Key: ":status", RawValue: []byte("200")},
+					{Key: "content-length", RawValue: []byte("42")},
+					{Key: "transfer-encoding", RawValue: []byte("chunked")},
+					{Key: "x-envoy-upstream-service-time", RawValue: []byte("3")},
+					{Key: "set-cookie", RawValue: []byte("a=1")},
+					{Key: "x-custom-header", RawValue: []byte("custom-value")},
+					{Key: "set-cookie", RawValue: []byte("b=2")},
+				},
+			},
+		},
+	}
+
+	resp := server.handleResponseHeaders(context.Background(), nil, originalHeaders)
+
+	// set_headers replaces every value of a header, so re-setting set-cookie would keep only b=2.
+	setHeaders := resp.GetResponseHeaders().GetResponse().GetHeaderMutation().GetSetHeaders()
+	gotKeys := make([]string, 0, len(setHeaders))
+	for _, h := range setHeaders {
+		gotKeys = append(gotKeys, h.GetHeader().GetKey())
+	}
+	assert.Equal(t, []string{metadata.ConformanceTestResultHeader, "x-went-into-resp-headers", "x-custom-header"}, gotKeys)
+}
