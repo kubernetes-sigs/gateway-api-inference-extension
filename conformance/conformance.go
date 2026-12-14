@@ -174,21 +174,24 @@ func RunConformanceWithOptions(t *testing.T, opts confsuite.ConformanceOptions) 
 		}
 	}
 	SetupConformanceTestSuite(ctx, t, cSuite, opts, tests.ConformanceTests)
+
+	if opts.ReportOutputPath != "" {
+		// Run marks the suite complete in t.Cleanup. Register first so reporting runs after it.
+		t.Cleanup(func() {
+			t.Log("Generating Inference Extension conformance report")
+			report, err := cSuite.Report()
+			require.NoError(t, err, "error generating conformance report")
+			inferenceReport := GatewayAPIInferenceExtensionConformanceReport{
+				GatewayAPIInferenceExtensionVersion: apiVersion,
+				ConformanceReport:                   *report,
+			}
+			require.NoError(t, inferenceReport.WriteReport(t.Logf, opts.ReportOutputPath), "error writing conformance report")
+		})
+	}
+
 	t.Log("Running Inference Extension conformance tests against all registered tests")
 	err = cSuite.Run(t, tests.ConformanceTests)
 	require.NoError(t, err, "error running conformance tests")
-
-	if opts.ReportOutputPath != "" {
-		t.Log("Generating Inference Extension conformance report")
-		report, err := cSuite.Report() // Use the existing report generation logic.
-		require.NoError(t, err, "error generating conformance report")
-		inferenceReport := GatewayAPIInferenceExtensionConformanceReport{
-			GatewayAPIInferenceExtensionVersion: apiVersion,
-			ConformanceReport:                   *report,
-		}
-		err = inferenceReport.WriteReport(t.Logf, opts.ReportOutputPath)
-		require.NoError(t, err, "error writing conformance report")
-	}
 }
 
 func SetupConformanceTestSuite(ctx context.Context, t *testing.T, suite *confsuite.ConformanceTestSuite, opts confsuite.ConformanceOptions, tests []confsuite.ConformanceTest) {
