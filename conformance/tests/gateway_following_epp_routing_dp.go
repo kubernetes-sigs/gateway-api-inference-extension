@@ -204,6 +204,8 @@ func assertTrafficOnlyReachesToExpectedPodsDP(
 
 	for i := 0; i < totalRequests; i++ {
 		g.Go(func() error {
+			// MakeRequest fills in defaults, so each worker needs its own expectation.
+			expected := expected
 			timeout := time.After(2 * time.Minute)
 			for {
 				req := gwhttp.MakeRequest(t, &expected, gwAddr, "HTTP", "http")
