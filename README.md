@@ -20,7 +20,7 @@ Inference Gateway has partnered with vLLM to accelerate LLM serving optimization
 >
 > No new code will be accepted to these packages in this repository, and they will be archived soon. This move was proposed and discussed in [issue #2430](https://github.com/kubernetes-sigs/gateway-api-inference-extension/issues/2430).
 >
-> This repository will continue to host the **lightweight EPP (LWEPP)** and the **InferencePool API**, and will remain the primary location for the development and maintenance of **conformance tests**.
+> The **lightweight EPP (LWEPP)** has also moved to [kubernetes-sigs/gateway-api-conformance-images/epp-basic](https://github.com/kubernetes-sigs/gateway-api-conformance-images/tree/main/epp-basic) (`registry.k8s.io/gateway-api/conformance/epp-basic`); no new LWEPP PRs will be accepted here. This repository continues to host the **InferencePool API** and **conformance tests** while they migrate to [kubernetes-sigs/gateway-api](https://github.com/kubernetes-sigs/gateway-api).
 
 ## Concepts and Definitions
 

@@ -1,5 +1,8 @@
 # Lightweight Endpoint Picker (LWEPP)
 
+> [!IMPORTANT]
+> **Deprecated:** LWEPP has moved to [kubernetes-sigs/gateway-api-conformance-images/epp-basic](https://github.com/kubernetes-sigs/gateway-api-conformance-images/tree/main/epp-basic) (`registry.k8s.io/gateway-api/conformance/epp-basic`, tracked in [gateway-api#4919](https://github.com/kubernetes-sigs/gateway-api/issues/4919)). No new PRs will be accepted for LWEPP in this repository — please open pull requests in [kubernetes-sigs/gateway-api-conformance-images](https://github.com/kubernetes-sigs/gateway-api-conformance-images) instead.
+
 This package provides a minimal, lightweight reference implementation of the Endpoint Picker (EPP).
 
 ## Core Functions
