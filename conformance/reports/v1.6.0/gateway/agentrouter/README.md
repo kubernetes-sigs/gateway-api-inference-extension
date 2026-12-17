@@ -29,5 +29,5 @@ In order to run the conformance tests, the following prerequisites must be met:
 2. Run the Gateway API Inference Extension conformance tests:
 
    ```sh
-   make test-e2e GO_TEST_ARGS="-run TestGatewayAPIInferenceExtension -v" EG_VERSION=v0.0.0-latest TEST_KEEP_CLUSTER=true
+   make test-e2e-inference-extension GO_TEST_ARGS="-run TestGatewayAPIInferenceExtension -v" EG_VERSION=v0.0.0-latest TEST_KEEP_CLUSTER=true
    ```
