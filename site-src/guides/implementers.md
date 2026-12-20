@@ -99,7 +99,7 @@ As an implementer, you have several choices for the EPP component:
 2. **Use an external or third-party EPP**: Integrate with a production-ready, protocol-compliant endpoint picker or scheduler provided by your platform or the open-source community.
 
 > [!NOTE]
-> This repository provides a **Lightweight Endpoint Picker (lwepp)** under [pkg/lwepp](file:///usr/local/google/home/nxin/github/gcp/gateway-api-inference-extension/pkg/lwepp). However, it is intended only as a reference for testing and conformance, and is not recommended for production environments where high performance and advanced scheduling are required.
+> The [basic endpoint picker (epp-basic)](https://github.com/kubernetes-sigs/gateway-api-conformance-images/tree/main/epp-basic) is a minimal endpoint picker maintained for Gateway API conformance tests.
 
 For details on the interface between the proxy and EPP, see the [Endpoint Picker Protocol specification](https://github.com/kubernetes-sigs/gateway-api-inference-extension/tree/main/docs/proposals/004-endpoint-picker-protocol) and the [Implementing a Compatible Data Plane section](#implementing-a-compatible-data-plane) section below.
 
@@ -222,7 +222,7 @@ Here are some tips for testing your controller end-to-end:
 - **Focus on Key Scenarios**: Add common scenarios like creating, updating, and deleting InferencePool resources, as well as different routing rules that target InferencePool backends.
 - **Verify Routing Behaviors**: Design more complex routing scenarios and verify that requests are correctly routed to the appropriate model server pods within the InferencePool.
 - **Test Error Handling**: Verify that the controller correctly handles scenarios like unsupported model names or resource constraints (if priority-based shedding is implemented). Test with state transitions (such as constant requests while Pods behind EPP are being replaced and Pods behind InferencePool are being replaced) to ensure that the system is resilient to failures and can automatically recover by redirecting traffic to healthy Pods.
-- **Using Reference EPP Implementation + Echoserver**: You can use the [reference EPP implementation](https://github.com/kubernetes-sigs/gateway-api-inference-extension/tree/main/pkg/lwepp) for testing your controller end-to-end. Instead of a full-fledged model server, a simple mock server (like the [echoserver](https://github.com/kubernetes-sigs/ingress-controller-conformance/tree/master/images/echoserver)) can be very useful for verifying routing to ensure the correct pod received the request.
+- **Using epp-basic and Echoserver**: You can use the [basic endpoint picker (epp-basic)](https://github.com/kubernetes-sigs/gateway-api-conformance-images/tree/main/epp-basic) for testing your controller end-to-end. Instead of a full-fledged model server, a simple mock server (like the [echoserver](https://github.com/kubernetes-sigs/ingress-controller-conformance/tree/master/images/echoserver)) can be very useful for verifying routing to ensure the correct pod received the request.
 - **Performance Test**: Run end-to-end benchmarks to make sure that your inference gateway can achieve the latency target that is desired.
 
 ### Conformance Tests

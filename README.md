@@ -40,8 +40,8 @@ The following specific terms to this project:
 - **Endpoint Picker (EPP)**: A data-plane component that communicates via the
   [Envoy external processing protocol](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/ext_proc_filter),
   and acts as the `Router`. It intercepts incoming inference requests and routes
-  each request to the optimal model server replica. This repository provides a
-  reference **Lightweight Endpoint Picker (lwepp)** for conformance test purposes.
+  each request to the optimal model server replica. The lightweight picker used
+  for conformance testing is maintained as [epp-basic](https://github.com/kubernetes-sigs/gateway-api-conformance-images/tree/main/epp-basic).
 
 The following are key industry terms that are important to understand for
 this project:

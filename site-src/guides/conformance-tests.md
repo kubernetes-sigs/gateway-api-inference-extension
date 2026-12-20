@@ -9,7 +9,7 @@ This document provides steps to run the Gateway API Inference Extension conforma
 2.  Choose an Implementation -
 Install an [existing implementation](https://gateway-api-inference-extension.sigs.k8s.io/implementations/gateways/). Alternatively run tests against your implementation after completing the [implementer's guide](https://gateway-api-inference-extension.sigs.k8s.io/guides/implementers/#implementers-guide).
 
-Note: This repository provides a **Lightweight Endpoint Picker (lwepp)** specifically designed for conformance testing. Since the EPP takes the `InferencePool` name and namespace as command-line arguments, each conformance test automatically spins up a corresponding `lwepp` deployment for each `InferencePool` it defines. To facilitate deterministic route verification, the `lwepp` natively supports routing requests to a specific target pod via the `test-epp-endpoint-selection` header, which the conformance tests use to steer and validate routing behavior. 
+The conformance suite in this repository still uses the legacy Lightweight Endpoint Picker (LWEPP) image. The picker is now maintained separately as [epp-basic](https://github.com/kubernetes-sigs/gateway-api-conformance-images/tree/main/epp-basic), which is also intended for testing only. The suite's base manifests configure LWEPP deployments with the name and namespace of their corresponding `InferencePool`. Tests use the `test-epp-endpoint-selection` header to direct requests to specific target Pods and verify routing.
 
 ### EPP log access
 
