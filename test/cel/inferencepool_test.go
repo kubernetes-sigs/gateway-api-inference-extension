@@ -102,6 +102,49 @@ func TestValidateInferencePool(t *testing.T) {
 			},
 			wantErrors: []string{"port number must be unique"},
 		},
+		{
+			desc: "fails validation with nine target ports",
+			mutate: func(ip *v1.InferencePool) {
+				ip.Spec.TargetPorts = []v1.Port{{Number: 1}, {Number: 2}, {Number: 3}, {Number: 4}, {Number: 5}, {Number: 6}, {Number: 7}, {Number: 8}, {Number: 9}}
+			},
+			wantErrors: []string{"spec.targetPorts", "at most 8 items"},
+		},
+		{
+			desc: "passes validation with eight target ports including both valid number boundaries",
+			mutate: func(ip *v1.InferencePool) {
+				ip.Spec.TargetPorts = []v1.Port{{Number: 1}, {Number: 2}, {Number: 3}, {Number: 4}, {Number: 5}, {Number: 6}, {Number: 7}, {Number: 65535}}
+			},
+		},
+		{
+			desc: "fails validation with a negative target port number",
+			mutate: func(ip *v1.InferencePool) {
+				ip.Spec.TargetPorts = []v1.Port{{Number: -1}}
+			},
+			wantErrors: []string{"spec.targetPorts[0].number", "greater than or equal to 1"},
+		},
+		{
+			desc: "fails validation with a target port number above 65535",
+			mutate: func(ip *v1.InferencePool) {
+				ip.Spec.TargetPorts = []v1.Port{{Number: 65536}}
+			},
+			wantErrors: []string{"spec.targetPorts[0].number", "less than or equal to 65535"},
+		},
+		{
+			desc: "fails validation with an invalid appProtocol",
+			mutate: func(ip *v1.InferencePool) {
+				ip.Spec.AppProtocol = "example.com/invalid"
+			},
+			wantErrors: []string{"spec.appProtocol", "kubernetes.io/h2c"},
+		},
+		{
+			desc: "passes CRD admission with a portless non-Service endpoint picker reference",
+			mutate: func(ip *v1.InferencePool) {
+				ip.Spec.EndpointPickerRef.Kind = "ExampleEndpointPicker"
+				group := v1.Group("example.com")
+				ip.Spec.EndpointPickerRef.Group = &group
+				ip.Spec.EndpointPickerRef.Port = nil
+			},
+		},
 	}
 
 	for _, tc := range testCases {
